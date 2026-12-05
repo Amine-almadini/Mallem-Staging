@@ -1,0 +1,61 @@
+rules_version = '2';
+
+// Maallem Firebase Storage rules.
+//
+// This file is local only until an administrator publishes it from the
+// Firebase Console (Storage → Rules). Public profile, portfolio and request
+// images are now uploaded to Cloudinary, so Storage is optional for those
+// workflows. The requests/ path below is retained for legacy files only.
+//
+// Identity and verification documents must never use the public Cloudinary
+// preset; they continue to use the private verification/ path.
+//
+// Download URLs produced by the client SDK include an unguessable token. The
+// app stores that URL in Firestore so the artisan and administrators can view
+// legacy request photos and verification documents without broad bucket
+// listing.
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isSafeImage() {
+      // Raster images only. SVG and other active content must never be served
+      // from the private bucket through a download URL.
+      return request.resource.contentType in ['image/jpeg', 'image/png', 'image/webp'];
+    }
+
+    // Customer request attachments: requests/{clientUid}/{requestId}/{file}
+    match /requests/{clientUid}/{requestId}/{fileName} {
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if signedIn() &&
+        request.auth.uid == clientUid &&
+        isSafeImage() &&
+        request.resource.size <= 5 * 1024 * 1024;
+      allow update, delete: if false;
+    }
+
+    // Private verification dossiers: verification/{uid}/{file}
+    // The owner uploads the file and reads the generated download URL; the
+    // administrator receives that URL through the verificationRequests
+    // Firestore document (which is admin-only).
+    match /verification/{uid}/{fileName} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow list: if false;
+      allow create: if signedIn() &&
+        request.auth.uid == uid &&
+        (isSafeImage() || request.resource.contentType == 'application/pdf') &&
+        request.resource.size <= 8 * 1024 * 1024;
+      allow update, delete: if false;
+    }
+
+    // Default deny for every other path.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,712 @@
+rules_version = '2';
+
+// Maallem Firestore security rules.
+//
+// Roles:
+//   - Unauthenticated visitors: no data access.
+//   - Customers / artisans: Firebase Auth users with a `users/{uid}` profile.
+//   - Administrators: Firebase Auth users that either have the custom claim
+//     `admin == true` or have a document in the `admins` collection whose ID is
+//     their Firebase Auth UID.
+//
+// The `admins` collection is intentionally read-only from clients. Provision
+// administrators from the Firebase Console or with the Admin SDK only.
+//
+// Additional collections introduced by the platform:
+//   - reviews/{requestId}: one review per completed request.
+//   - verificationRequests/{uid}: private verification dossier.
+//   - reports/{id}: reports and complaints.
+//   - notifications/{id}: in-app notifications.
+//   - adminAudit/{id}: append-only administrative audit trail.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function currentUid() {
+      return request.auth.uid;
+    }
+
+    function isAdmin() {
+      return signedIn() && (
+        request.auth.token.admin == true ||
+        exists(/databases/$(database)/documents/admins/$(currentUid()))
+      );
+    }
+
+    function changedKeys() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+
+    function ownsUserDoc() {
+      return signedIn() && resource != null && resource.data.uid == currentUid();
+    }
+
+    function hasActiveProfile() {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/users/$(currentUid())) &&
+        get(/databases/$(database)/documents/users/$(currentUid())).data.status == 'active';
+    }
+
+    function notBlacklisted() {
+      return !exists(/databases/$(database)/documents/blacklist/$(currentUid()));
+    }
+
+    function isRequestPro() {
+      return signedIn() && resource != null && resource.data.proUid == currentUid();
+    }
+
+    function isRequestClient() {
+      return signedIn() && resource != null && resource.data.clientUid == currentUid();
+    }
+
+    function hasAdminClaim() {
+      return signedIn() && request.auth.token.admin == true;
+    }
+
+    // ---------------------------------------------------------------------
+    // Administrators
+    // ---------------------------------------------------------------------
+    match /admins/{adminId} {
+      allow get: if signedIn() && (adminId == currentUid() || isAdmin());
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    // ---------------------------------------------------------------------
+    // Public administrator setup marker
+    // ---------------------------------------------------------------------
+    match /adminConfig/adminSetup {
+      allow get: if true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    // ---------------------------------------------------------------------
+    // Users (customers and artisans)
+    // ---------------------------------------------------------------------
+    match /users/{userId} {
+      // Public artisan profiles are listable by signed-in, non-blacklisted
+      // users. Customers can only read their own profile.
+      allow get: if isAdmin() || ownsUserDoc() ||
+        (signedIn() && notBlacklisted() && resource.data.role == 'pro');
+
+      allow list: if isAdmin() || (signedIn() && (
+        resource.data.uid == currentUid() ||
+        (notBlacklisted() && resource.data.role == 'pro')
+      ));
+
+      // New profiles use the Firebase Auth UID as document ID. Privileged
+      // fields cannot be set at creation time; self-assigned ratings are
+      // explicitly rejected.
+      allow create: if isAdmin() || (
+        signedIn() &&
+        notBlacklisted() &&
+        userId == currentUid() &&
+        request.resource.data.uid == currentUid() &&
+        request.resource.data.role in ['pro', 'client'] &&
+        request.resource.data.status == 'active' &&
+        request.resource.data.verified == false &&
+        request.resource.data.verificationStatus in ['none', 'pending'] &&
+        request.resource.data.hasDiploma is bool &&
+        request.resource.data.rating == 'جديد' &&
+        request.resource.data.availability == 'available' &&
+        request.resource.data.acceptingRequests == true &&
+        request.resource.data.services is list &&
+        request.resource.data.services.size() == 0 &&
+        request.resource.data.workPhotos is list &&
+        request.resource.data.workPhotos.size() == 0 &&
+        request.resource.data.photoURL == '' &&
+        (!request.resource.data.keys().hasAny(['photoPublicId']) || (
+          request.resource.data.photoPublicId is string &&
+          request.resource.data.photoPublicId.size() == 0
+        )) &&
+        (!request.resource.data.keys().hasAny(['workPhotoPublicIds']) || (
+          request.resource.data.workPhotoPublicIds is list &&
+          request.resource.data.workPhotoPublicIds.size() == 0
+        )) &&
+        request.resource.data.bio == '' &&
+        request.resource.data.workingHours == '' &&
+        request.resource.data.id is string &&
+        request.resource.data.id.size() > 0 &&
+        request.resource.data.id.size() <= 128 &&
+        request.resource.data.fullName is string &&
+        request.resource.data.fullName.size() >= 2 &&
+        request.resource.data.fullName.size() <= 80 &&
+        request.resource.data.phone is string &&
+        request.resource.data.phone.size() <= 24 &&
+        request.resource.data.whatsapp is string &&
+        request.resource.data.whatsapp.size() <= 24 &&
+        request.resource.data.city is string &&
+        request.resource.data.city.size() <= 80 &&
+        request.resource.data.job is string &&
+        request.resource.data.job.size() <= 80 &&
+        request.resource.data.address is string &&
+        request.resource.data.address.size() <= 200 &&
+        request.resource.data.usernameLower is string &&
+        request.resource.data.usernameLower.size() >= 3 &&
+        request.resource.data.usernameLower.size() <= 32 &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == request.resource.data.usernameLower + '@mallem.com' &&
+        request.resource.data.serverCreatedAt == request.time &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.keys().hasOnly([
+          'id', 'uid', 'role', 'username', 'usernameLower', 'fullName',
+          'phone', 'whatsapp', 'city', 'job', 'address', 'rating',
+          'hasDiploma', 'verificationStatus', 'verified', 'status',
+          'photoURL', 'photoPublicId', 'workPhotos', 'workPhotoPublicIds',
+          'bio', 'services', 'workingHours',
+          'availability', 'acceptingRequests', 'createdAt', 'serverCreatedAt',
+          'updatedAt'
+        ])
+      );
+
+      // Owners may edit only their public/professional profile fields.
+      // Role, UID, verification, status and administrator-managed privileges
+      // remain immutable for the owner.
+      allow update: if isAdmin() || (
+        ownsUserDoc() &&
+        resource.data.status == 'active' &&
+        request.resource.data.uid == resource.data.uid &&
+        request.resource.data.role == resource.data.role &&
+        request.resource.data.status == resource.data.status &&
+        request.resource.data.verified == resource.data.verified &&
+        request.resource.data.rating == resource.data.rating &&
+        request.resource.data.verificationStatus == resource.data.verificationStatus &&
+        request.resource.data.id == resource.data.id &&
+        request.resource.data.usernameLower == resource.data.usernameLower &&
+        request.resource.data.updatedAt == request.time &&
+        changedKeys().hasOnly([
+          'fullName', 'phone', 'whatsapp', 'city', 'job', 'address',
+          'photoURL', 'photoPublicId', 'workPhotos', 'workPhotoPublicIds',
+          'bio', 'services', 'workingHours',
+          'availability', 'acceptingRequests', 'updatedAt'
+        ]) &&
+        (!changedKeys().hasAny(['fullName']) || (
+          request.resource.data.fullName is string &&
+          request.resource.data.fullName.size() > 0 &&
+          request.resource.data.fullName.size() <= 80
+        )) &&
+        (!changedKeys().hasAny(['phone']) || (
+          request.resource.data.phone is string &&
+          request.resource.data.phone.size() <= 24
+        )) &&
+        (!changedKeys().hasAny(['whatsapp']) || (
+          request.resource.data.whatsapp is string &&
+          request.resource.data.whatsapp.size() <= 24
+        )) &&
+        (!changedKeys().hasAny(['city']) || (
+          request.resource.data.city is string &&
+          request.resource.data.city.size() <= 80
+        )) &&
+        (!changedKeys().hasAny(['job']) || (
+          request.resource.data.job is string &&
+          request.resource.data.job.size() <= 80
+        )) &&
+        (!changedKeys().hasAny(['address']) || (
+          request.resource.data.address is string &&
+          request.resource.data.address.size() <= 200
+        )) &&
+        (!changedKeys().hasAny(['bio']) || (
+          request.resource.data.bio is string &&
+          request.resource.data.bio.size() <= 500
+        )) &&
+        (!changedKeys().hasAny(['workingHours']) || (
+          request.resource.data.workingHours is string &&
+          request.resource.data.workingHours.size() <= 120
+        )) &&
+        (!changedKeys().hasAny(['availability']) || (
+          request.resource.data.availability in ['available', 'busy', 'paused']
+        )) &&
+        (!changedKeys().hasAny(['acceptingRequests']) || (
+          request.resource.data.acceptingRequests is bool
+        )) &&
+        (!changedKeys().hasAny(['services']) || (
+          request.resource.data.services is list &&
+          request.resource.data.services.size() <= 20
+        )) &&
+        (!changedKeys().hasAny(['photoURL']) || (
+          request.resource.data.photoURL is string &&
+          request.resource.data.photoURL.size() <= 2000
+        )) &&
+        (!changedKeys().hasAny(['photoPublicId']) || (
+          request.resource.data.photoPublicId is string &&
+          request.resource.data.photoPublicId.size() <= 200
+        )) &&
+        (!changedKeys().hasAny(['workPhotos']) || (
+          request.resource.data.workPhotos is list &&
+          request.resource.data.workPhotos.size() <= 20
+        )) &&
+        (!changedKeys().hasAny(['workPhotoPublicIds']) || (
+          request.resource.data.workPhotoPublicIds is list &&
+          request.resource.data.workPhotoPublicIds.size() <= 20 &&
+          request.resource.data.workPhotoPublicIds.size() == request.resource.data.workPhotos.size()
+        ))
+      );
+
+      // The owner may only move their verification status from none/rejected
+      // to pending. Only an administrator can grant `verified`. Legacy profiles
+      // may not have the field at all, so they get a narrow migration branch.
+      allow update: if ownsUserDoc() &&
+        resource.data.status == 'active' &&
+        resource.data.verificationStatus in ['none', 'rejected'] &&
+        request.resource.data.verificationStatus == 'pending' &&
+        request.resource.data.verified == false &&
+        request.resource.data.updatedAt == request.time &&
+        changedKeys().hasOnly(['verificationStatus', 'updatedAt']);
+
+      allow update: if ownsUserDoc() &&
+        resource.data.status == 'active' &&
+        !resource.data.keys().hasAny(['verificationStatus']) &&
+        request.resource.data.verificationStatus == 'pending' &&
+        request.resource.data.verified == false &&
+        request.resource.data.updatedAt == request.time &&
+        changedKeys().hasOnly(['verificationStatus', 'updatedAt']);
+
+      allow delete: if isAdmin() || ownsUserDoc();
+    }
+
+    // ---------------------------------------------------------------------
+    // Service requests
+    // ---------------------------------------------------------------------
+    match /requests/{requestId} {
+      function isParticipant() {
+        return signedIn() && resource != null && (
+          resource.data.clientUid == currentUid() ||
+          resource.data.proUid == currentUid()
+        );
+      }
+
+      function clientProfileIsValid() {
+        let profile = get(/databases/$(database)/documents/users/$(currentUid())).data;
+        return profile.role == 'client' &&
+          profile.status == 'active' &&
+          request.resource.data.clientId == profile.id &&
+          request.resource.data.clientName == profile.fullName &&
+          request.resource.data.clientPhone == profile.phone;
+      }
+
+      function targetProIsValid() {
+        let profile = get(/databases/$(database)/documents/users/$(request.resource.data.proDocId)).data;
+        return profile.uid == request.resource.data.proUid &&
+          profile.role == 'pro' &&
+          profile.status == 'active' &&
+          profile.id == request.resource.data.proId;
+      }
+
+      function targetProBlacklisted() {
+        return exists(/databases/$(database)/documents/blacklist/$(request.resource.data.proUid));
+      }
+
+      allow get: if isAdmin() || (signedIn() && notBlacklisted() && isParticipant());
+
+      allow list: if isAdmin() || (signedIn() && notBlacklisted() && (
+        resource.data.clientUid == currentUid() ||
+        resource.data.proUid == currentUid()
+      ));
+
+      // Only a customer can create a request, only for their own profile, and
+      // never for themselves. The target must be an existing, active and
+      // non-blacklisted artisan. Status/rating are not client-controlled.
+      allow create: if signedIn() &&
+        notBlacklisted() &&
+        clientProfileIsValid() &&
+        request.resource.data.clientUid == currentUid() &&
+        request.resource.data.proUid != currentUid() &&
+        request.resource.data.proDocId is string &&
+        request.resource.data.proDocId.size() > 0 &&
+        request.resource.data.proDocId.size() <= 128 &&
+        request.resource.data.proUid is string &&
+        request.resource.data.proUid.size() > 0 &&
+        request.resource.data.proUid.size() <= 128 &&
+        request.resource.data.proId is string &&
+        request.resource.data.proId.size() > 0 &&
+        request.resource.data.proId.size() <= 128 &&
+        targetProIsValid() &&
+        !targetProBlacklisted() &&
+        request.resource.data.id is string &&
+        request.resource.data.id.size() > 0 &&
+        request.resource.data.id.size() <= 128 &&
+        request.resource.data.clientName is string &&
+        request.resource.data.clientName.size() <= 80 &&
+        request.resource.data.clientPhone is string &&
+        request.resource.data.clientPhone.size() <= 24 &&
+        request.resource.data.city is string &&
+        request.resource.data.city.size() <= 80 &&
+        request.resource.data.job is string &&
+        request.resource.data.job.size() <= 80 &&
+        request.resource.data.description is string &&
+        request.resource.data.description.size() >= 5 &&
+        request.resource.data.description.size() <= 2000 &&
+        request.resource.data.address is string &&
+        request.resource.data.address.size() <= 200 &&
+        request.resource.data.preferredDate is string &&
+        request.resource.data.preferredDate.size() <= 40 &&
+        request.resource.data.photos is list &&
+        request.resource.data.photos.size() <= 6 &&
+        (!request.resource.data.keys().hasAny(['photoPublicIds']) || (
+          request.resource.data.photoPublicIds is list &&
+          request.resource.data.photoPublicIds.size() == request.resource.data.photos.size()
+        )) &&
+        request.resource.data.status == 'new' &&
+        request.resource.data.createdAt is string &&
+        request.resource.data.createdAt.size() > 0 &&
+        request.resource.data.createdAt.size() <= 40 &&
+        request.resource.data.serverCreatedAt == request.time &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.keys().hasOnly([
+          'id', 'proId', 'proUid', 'proDocId', 'clientId', 'clientUid',
+          'clientName', 'clientPhone', 'city', 'job', 'description',
+          'address', 'preferredDate', 'photos', 'photoPublicIds', 'status',
+          'createdAt', 'serverCreatedAt', 'updatedAt'
+        ]);
+
+      // Artisan private note (legacy and current schema).
+      allow update: if isAdmin() || (
+        signedIn() &&
+        notBlacklisted() &&
+        isRequestPro() &&
+        changedKeys().hasOnly(['note', 'updatedAt']) &&
+        request.resource.data.note is string &&
+        request.resource.data.note.size() <= 2000 &&
+        request.resource.data.updatedAt == request.time
+      );
+
+      // Artisan quotes a price or updates an existing quote.
+      allow update: if isAdmin() || (
+        signedIn() &&
+        notBlacklisted() &&
+        isRequestPro() &&
+        resource.data.status in ['new', 'quoted'] &&
+        request.resource.data.status == 'quoted' &&
+        changedKeys().hasOnly(['status', 'quoteAmount', 'quoteNote', 'quotedAt', 'updatedAt']) &&
+        request.resource.data.quoteAmount is number &&
+        request.resource.data.quoteAmount >= 0 &&
+        request.resource.data.quoteAmount <= 1000000 &&
+        request.resource.data.quoteNote is string &&
+        request.resource.data.quoteNote.size() <= 500 &&
+        request.resource.data.quotedAt is string &&
+        request.resource.data.quotedAt.size() <= 40 &&
+        request.resource.data.updatedAt == request.time
+      );
+
+      // Artisan accepts the request directly.
+      allow update: if isAdmin() || (
+        signedIn() &&
+        notBlacklisted() &&
+        isRequestPro() &&
+        resource.data.status == 'new' &&
+        request.resource.data.status == 'accepted' &&
+        changedKeys().hasOnly(['status', 'acceptedAt', 'updatedAt']) &&
+        request.resource.data.acceptedAt is string &&
+        request.resource.data.acceptedAt.size() <= 40 &&
+        request.resource.data.updatedAt == request.time
+      );
+
+      // Artisan declines a new/quoted request.
+      allow update: if isAdmin() || (
+        signedIn() &&
+        notBlacklisted() &&
+        isRequestPro() &&
+        resource.data.status in ['new', 'quoted'] &&
+        request.resource.data.status == 'declined' &&
+        changedKeys().hasOnly(['status', 'declinedAt', 'updatedAt']) &&
+        request.resource.data.declinedAt is string &&
+        request.resource.data.declinedAt.size() <= 40 &&
+        request.resource.data.updatedAt == request.time
+      );
+
+      // Artisan completes an accepted request.
+      allow update: if isAdmin() || (
+        signedIn() &&
+        notBlacklisted() &&
+        isRequestPro() &&
+        resource.data.status == 'accepted' &&
+        request.resource.data.status == 'completed' &&
+        changedKeys().hasOnly(['status', 'completedAt', 'updatedAt']) &&
+        request.resource.data.completedAt is string &&
+        request.resource.data.completedAt.size() <= 40 &&
+        request.resource.data.updatedAt == request.time
+      );
+
+      // Customer accepts the artisan's quote.
+      allow update: if isAdmin() || (
+        signedIn() &&
+        notBlacklisted() &&
+        isRequestClient() &&
+        resource.data.status == 'quoted' &&
+        request.resource.data.status == 'accepted' &&
+        changedKeys().hasOnly(['status', 'acceptedAt', 'updatedAt']) &&
+        request.resource.data.acceptedAt is string &&
+        request.resource.data.acceptedAt.size() <= 40 &&
+        request.resource.data.updatedAt == request.time
+      );
+
+      // Customer cancels before completion.
+      allow update: if isAdmin() || (
+        signedIn() &&
+        notBlacklisted() &&
+        isRequestClient() &&
+        resource.data.status in ['new', 'quoted', 'accepted'] &&
+        request.resource.data.status == 'cancelled' &&
+        changedKeys().hasOnly(['status', 'cancelledAt', 'cancelledBy', 'updatedAt']) &&
+        request.resource.data.cancelledBy == currentUid() &&
+        request.resource.data.cancelledAt is string &&
+        request.resource.data.cancelledAt.size() <= 40 &&
+        request.resource.data.updatedAt == request.time
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    // ---------------------------------------------------------------------
+    // Reviews: one review per request, enforced by document ID = request ID.
+    // ---------------------------------------------------------------------
+    match /reviews/{requestId} {
+      function reviewedRequest() {
+        return get(/databases/$(database)/documents/requests/$(requestId)).data;
+      }
+
+      allow get: if isAdmin() || (signedIn() && (
+        resource.data.status == 'published' ||
+        resource.data.clientUid == currentUid() ||
+        resource.data.proUid == currentUid()
+      ));
+
+      allow list: if isAdmin() || (signedIn() && (
+        resource.data.status == 'published' ||
+        resource.data.clientUid == currentUid() ||
+        resource.data.proUid == currentUid()
+      ));
+
+      allow create: if signedIn() &&
+        notBlacklisted() &&
+        request.resource.data.requestId == requestId &&
+        request.resource.data.clientUid == currentUid() &&
+        request.resource.data.status == 'pending' &&
+        request.resource.data.rating is int &&
+        request.resource.data.rating >= 1 &&
+        request.resource.data.rating <= 5 &&
+        request.resource.data.comment is string &&
+        request.resource.data.comment.size() <= 1000 &&
+        request.resource.data.clientName is string &&
+        request.resource.data.clientName.size() <= 80 &&
+        request.resource.data.clientName == get(/databases/$(database)/documents/users/$(currentUid())).data.fullName &&
+        reviewedRequest().status == 'completed' &&
+        reviewedRequest().clientUid == currentUid() &&
+        reviewedRequest().proUid == request.resource.data.proUid &&
+        request.resource.data.createdAt is string &&
+        request.resource.data.createdAt.size() <= 40 &&
+        request.resource.data.serverCreatedAt == request.time &&
+        request.resource.data.keys().hasOnly([
+          'requestId', 'proUid', 'proDocId', 'clientUid', 'clientName',
+          'rating', 'comment', 'status', 'createdAt', 'serverCreatedAt'
+        ]);
+
+      allow update: if isAdmin() &&
+        changedKeys().hasOnly(['status', 'adminNote', 'moderatedAt', 'moderatedBy', 'updatedAt']) &&
+        request.resource.data.status in ['pending', 'published', 'rejected'];
+
+      allow delete: if isAdmin();
+    }
+
+    // ---------------------------------------------------------------------
+    // Private verification dossiers: owner and administrators only.
+    // ---------------------------------------------------------------------
+    match /verificationRequests/{userId} {
+      allow get: if isAdmin() || (signedIn() && userId == currentUid());
+
+      allow list: if isAdmin() || (signedIn() && userId == currentUid());
+
+      allow create: if signedIn() &&
+        notBlacklisted() &&
+        userId == currentUid() &&
+        request.resource.data.uid == currentUid() &&
+        request.resource.data.status == 'pending' &&
+        request.resource.data.fullName is string &&
+        request.resource.data.fullName.size() >= 2 &&
+        request.resource.data.fullName.size() <= 80 &&
+        request.resource.data.job is string &&
+        request.resource.data.job.size() <= 80 &&
+        request.resource.data.documentUrl is string &&
+        request.resource.data.documentUrl.size() > 0 &&
+        request.resource.data.documentUrl.size() <= 2000 &&
+        request.resource.data.notes is string &&
+        request.resource.data.notes.size() <= 1000 &&
+        request.resource.data.serverSubmittedAt == request.time &&
+        request.resource.data.keys().hasOnly([
+          'uid', 'userDocId', 'fullName', 'job', 'documentUrl', 'documentType',
+          'notes', 'status', 'submittedAt', 'serverSubmittedAt'
+        ]);
+
+      allow update: if isAdmin() ||
+        (signedIn() &&
+          userId == currentUid() &&
+          resource.data.status == 'pending' &&
+          request.resource.data.status == 'pending' &&
+          changedKeys().hasOnly(['documentUrl', 'documentType', 'notes', 'submittedAt', 'serverSubmittedAt']) &&
+          request.resource.data.documentUrl is string &&
+          request.resource.data.documentUrl.size() > 0 &&
+          request.resource.data.documentUrl.size() <= 2000 &&
+          request.resource.data.notes is string &&
+          request.resource.data.notes.size() <= 1000 &&
+          request.resource.data.serverSubmittedAt == request.time);
+
+      allow delete: if isAdmin();
+    }
+
+    // ---------------------------------------------------------------------
+    // Reports and complaints
+    // ---------------------------------------------------------------------
+    match /reports/{reportId} {
+      function complaintRequestIsParticipant() {
+        return exists(/databases/$(database)/documents/requests/$(request.resource.data.requestId)) &&
+          (get(/databases/$(database)/documents/requests/$(request.resource.data.requestId)).data.clientUid == currentUid() ||
+           get(/databases/$(database)/documents/requests/$(request.resource.data.requestId)).data.proUid == currentUid());
+      }
+
+      allow get: if isAdmin() || (signedIn() && resource.data.reporterUid == currentUid());
+
+      allow list: if isAdmin() || (signedIn() && resource.data.reporterUid == currentUid());
+
+      allow create: if signedIn() &&
+        notBlacklisted() &&
+        request.resource.data.reporterUid == currentUid() &&
+        request.resource.data.status == 'open' &&
+        request.resource.data.kind in ['report', 'complaint'] &&
+        request.resource.data.targetType in ['user', 'request', 'review', 'content'] &&
+        request.resource.data.targetId is string &&
+        request.resource.data.targetId.size() > 0 &&
+        request.resource.data.targetId.size() <= 128 &&
+        request.resource.data.reason is string &&
+        request.resource.data.reason.size() >= 3 &&
+        request.resource.data.reason.size() <= 200 &&
+        request.resource.data.details is string &&
+        request.resource.data.details.size() <= 2000 &&
+        request.resource.data.requestId is string &&
+        (request.resource.data.kind != 'complaint' || complaintRequestIsParticipant()) &&
+        request.resource.data.createdAt is string &&
+        request.resource.data.createdAt.size() <= 40 &&
+        request.resource.data.serverCreatedAt == request.time &&
+        request.resource.data.keys().hasOnly([
+          'kind', 'reporterUid', 'reporterName', 'targetType', 'targetId',
+          'requestId', 'reason', 'details', 'status', 'createdAt',
+          'serverCreatedAt'
+        ]);
+
+      allow update: if isAdmin() &&
+        changedKeys().hasOnly(['status', 'resolution', 'handledBy', 'resolvedAt', 'updatedAt']) &&
+        request.resource.data.status in ['open', 'reviewing', 'resolved', 'rejected'];
+
+      allow delete: if isAdmin();
+    }
+
+    // ---------------------------------------------------------------------
+    // In-app notifications. Created by a request participant for the other
+    // participant; administrators may also create moderation notices.
+    // ---------------------------------------------------------------------
+    match /notifications/{notificationId} {
+      function requestIsParticipantPair() {
+        return exists(/databases/$(database)/documents/requests/$(request.resource.data.requestId)) &&
+          (get(/databases/$(database)/documents/requests/$(request.resource.data.requestId)).data.clientUid == currentUid() ||
+           get(/databases/$(database)/documents/requests/$(request.resource.data.requestId)).data.proUid == currentUid()) &&
+          (get(/databases/$(database)/documents/requests/$(request.resource.data.requestId)).data.clientUid == request.resource.data.toUid ||
+           get(/databases/$(database)/documents/requests/$(request.resource.data.requestId)).data.proUid == request.resource.data.toUid);
+      }
+
+      allow get: if isAdmin() || (signedIn() && resource.data.toUid == currentUid());
+
+      allow list: if isAdmin() || (signedIn() && resource.data.toUid == currentUid());
+
+      allow create: if isAdmin() || (
+        signedIn() &&
+        notBlacklisted() &&
+        request.resource.data.fromUid == currentUid() &&
+        request.resource.data.toUid is string &&
+        request.resource.data.toUid != currentUid() &&
+        request.resource.data.type in [
+          'request_new', 'request_status', 'request_quote', 'review_new',
+          'review_moderated', 'report_resolved'
+        ] &&
+        request.resource.data.title is string &&
+        request.resource.data.title.size() > 0 &&
+        request.resource.data.title.size() <= 120 &&
+        request.resource.data.body is string &&
+        request.resource.data.body.size() <= 500 &&
+        request.resource.data.read == false &&
+        request.resource.data.requestId is string &&
+        requestIsParticipantPair() &&
+        request.resource.data.createdAt is string &&
+        request.resource.data.createdAt.size() <= 40 &&
+        request.resource.data.serverCreatedAt == request.time &&
+        request.resource.data.keys().hasOnly([
+          'toUid', 'fromUid', 'type', 'requestId', 'title', 'body',
+          'read', 'createdAt', 'serverCreatedAt'
+        ])
+      );
+
+      allow update: if isAdmin() || (
+        signedIn() &&
+        resource.data.toUid == currentUid() &&
+        changedKeys().hasOnly(['read']) &&
+        request.resource.data.read is bool
+      );
+
+      allow delete: if isAdmin() || (signedIn() && resource.data.toUid == currentUid());
+    }
+
+    // ---------------------------------------------------------------------
+    // Append-only administrative audit trail.
+    // ---------------------------------------------------------------------
+    match /adminAudit/{entryId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() &&
+        request.resource.data.actorUid == currentUid() &&
+        request.resource.data.action is string &&
+        request.resource.data.action.size() > 0 &&
+        request.resource.data.action.size() <= 120 &&
+        request.resource.data.targetType is string &&
+        request.resource.data.targetId is string &&
+        request.resource.data.serverCreatedAt == request.time &&
+        request.resource.data.keys().hasOnly([
+          'actorUid', 'actorEmail', 'action', 'targetType', 'targetId',
+          'details', 'serverCreatedAt'
+        ]);
+      allow update, delete: if false;
+    }
+
+    // ---------------------------------------------------------------------
+    // Blacklist
+    // ---------------------------------------------------------------------
+    match /blacklist/{entryId} {
+      // The direct UID check is intentionally independent from `resource` so
+      // exists() probes for a non-blacklisted account do not fail.
+      allow get: if isAdmin() || (
+        signedIn() && (
+          entryId == currentUid() ||
+          (resource != null && resource.data.uid == currentUid())
+        )
+      );
+
+      allow list: if isAdmin() || (
+        signedIn() && resource.data.uid == currentUid()
+      );
+
+      allow write: if isAdmin();
+    }
+
+    // ---------------------------------------------------------------------
+    // Legacy administrator credentials: never served again.
+    // ---------------------------------------------------------------------
+    match /Admin/{documentId} {
+      allow read, write: if false;
+    }
+
+    // Explicit deny for any collection not covered above.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
