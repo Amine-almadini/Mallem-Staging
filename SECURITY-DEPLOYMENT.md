@@ -369,7 +369,7 @@ new → quoted → accepted → completed
    - `manifest.json`, `service-worker.js`
    - `SECURITY-DEPLOYMENT.md` (اختياري للتوثيق)
 2. لا تغيّر `projectId` أو `appId` في `firebase-config.js`.
-3. بعد النشر، افتح الموقع مرة واحدة وأعد تحميله لتحديث Service Worker. تم رفع رقم الكاش إلى `mallem-shell-v12`، وملف `Admin.html` مستبعد من الكاش.
+3. بعد النشر، افتح الموقع مرة واحدة وأعد تحميله لتحديث Service Worker. تم رفع رقم الكاش إلى `mallem-shell-v13`، وملف `Admin.html` مستبعد من الكاش.
 4. إن بقي إصدار قديم ظاهراً، افتح DevTools ← Application ← Service Workers واضغط **Unregister** ثم أعد التحميل، أو امسح Cache Storage.
 5. تحقق من أن `SECURITY-DEPLOYMENT.md` متاح إن أردت ربطه من لوحة الإدارة.
 
@@ -489,7 +489,7 @@ new → quoted → accepted → completed
 - اختبار تدفقات الحفظ بمحاكاة Firestore: رفع صورة شخصية، إضافة/حذف صورة عمل، إنشاء طلب بصور — مع تطابق أطوال `photoPublicIds` و`workPhotoPublicIds`.
 - اختبار عرض الصور القديمة (روابط خارجية) والجديدة (Cloudinary) معاً في الرئيسية وتفاصيل الطلب.
 - فحص `app.js` و`admin.js`: لا يوجد `api_secret` ولا `api_key` ولا أي سر Cloudinary.
-- تحميل `service-worker.js` وإصدار الكاش `mallem-shell-v12` من الخادم المحلي دون أخطاء تحميل.
+- تحميل `service-worker.js` وإصدار الكاش `mallem-shell-v13` من الخادم المحلي دون أخطاء تحميل.
 
 ### ما لم يُختبر (ولا يُدّعى نجاحه)
 
@@ -552,7 +552,7 @@ new → quoted → accepted → completed
 | `style.css` | أنماط واجهات الزبون والحرفي الجديدة، بما فيها معاينة الرفع وشريط التقدم. |
 | `main.html` | هيكل تطبيق الزبناء والحرفيين. |
 | `firebase-config.js` | الإعدادات العامة فقط (ليست أسراراً). |
-| `service-worker.js` | كاش الواجهة فقط، دون Firebase أو الطلبات الحساسة (`mallem-shell-v12`). |
+| `service-worker.js` | كاش الواجهة فقط، دون Firebase أو الطلبات الحساسة (`mallem-shell-v13`). |
 | Cloudinary (`yprmgj5k` / `maallem_public_images`) | خدمة خارجية للصور العامة فقط: الصورة الشخصية، معرض الأعمال، ومرفقات الطلب. لا وثائق توثيق. |
 | `cors.json` | إعداد CORS اختياري لـ Storage. |
 | `SECURITY-DEPLOYMENT.md` | هذا الدليل. |

@@ -5,7 +5,7 @@
  * any other third-party request always go to the network, because caching
  * authentication or Firestore traffic would create stale/unsafe behaviour.
  */
-const CACHE_VERSION = "mallem-shell-v12";
+const CACHE_VERSION = "mallem-shell-v13";
 const APP_SHELL = [
   "./",
   "./index.html",

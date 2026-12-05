@@ -1,9 +1,11 @@
 [
   {
     "origin": [
-      "https://aminealmadini.github.io",
+      "https://amine-almadini.github.io",
       "http://localhost:5173",
-      "http://localhost:3000"
+      "http://localhost:3000",
+      "http://localhost:8124",
+      "http://127.0.0.1:8124"
     ],
     "method": ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     "responseHeader": [
